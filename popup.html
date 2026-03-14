@@ -1,0 +1,123 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Kuro Ads Killer</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <div class="wrap">
+    <div class="top">
+      <div>
+        <h1>Kuro Ads Killer</h1>
+        <p id="siteName">Loading site…</p>
+      </div>
+      <div class="logo">K</div>
+    </div>
+
+    <div class="card">
+      <div class="sectionTitle">Protection</div>
+
+      <div class="settingRow">
+        <div>
+          <div class="label">Block popups</div>
+          <div class="subLabel">Close modal windows and popup dialogs</div>
+        </div>
+        <label class="switch">
+          <input type="checkbox" id="blockPopups" />
+          <span class="slider"></span>
+        </label>
+      </div>
+
+      <div class="settingRow">
+        <div>
+          <div class="label">Block overlays</div>
+          <div class="subLabel">Remove large page overlays and screen blockers</div>
+        </div>
+        <label class="switch">
+          <input type="checkbox" id="blockOverlays" />
+          <span class="slider"></span>
+        </label>
+      </div>
+
+      <div class="settingRow">
+        <div>
+          <div class="label">Block new tabs</div>
+          <div class="subLabel">Close popup tabs, popunders, and ad redirects</div>
+        </div>
+        <label class="switch">
+          <input type="checkbox" id="blockTabs" />
+          <span class="slider"></span>
+        </label>
+      </div>
+
+      <div class="settingRow">
+        <div>
+          <div class="label">Block ad iframes</div>
+          <div class="subLabel">Remove ad iframes and some embedded ad layers</div>
+        </div>
+        <label class="switch">
+          <input type="checkbox" id="blockIframes" />
+          <span class="slider"></span>
+        </label>
+      </div>
+
+      <div class="settingRow">
+        <div>
+          <div class="label">Aggressive mode</div>
+          <div class="subLabel">Apply stronger cleanup after user interaction</div>
+        </div>
+        <label class="switch">
+          <input type="checkbox" id="aggressiveMode" />
+          <span class="slider"></span>
+        </label>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="sectionTitle">On site</div>
+
+      <div class="stats">
+        <div class="statBox">
+          <div class="statValue" id="sitePopups">0</div>
+          <div class="statLabel">Popups killed</div>
+        </div>
+
+        <div class="statBox">
+          <div class="statValue" id="siteAds">0</div>
+          <div class="statLabel">Ads removed</div>
+        </div>
+
+        <div class="statBox full">
+          <div class="statValue" id="siteTabs">0</div>
+          <div class="statLabel">Tabs blocked</div>
+        </div>
+      </div>
+    </div>
+
+    <div class="card totalCard">
+      <div class="sectionTitle">Total</div>
+
+      <div class="stats">
+        <div class="statBox total">
+          <div class="statValue" id="totalPopups">0</div>
+          <div class="statLabel">Popups killed</div>
+        </div>
+
+        <div class="statBox total">
+          <div class="statValue" id="totalAds">0</div>
+          <div class="statLabel">Ads removed</div>
+        </div>
+
+        <div class="statBox full total">
+          <div class="statValue" id="totalTabs">0</div>
+          <div class="statLabel">Tabs blocked</div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script src="popup.js"></script>
+</body>
+</html>
