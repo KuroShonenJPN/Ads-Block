@@ -1,9 +1,9 @@
 let currentConfig = {
-  blockPopups: true,
-  blockOverlays: true,
-  blockTabs: true,
-  blockIframes: true,
-  aggressiveMode: true
+  blockPopups: false,
+  blockOverlays: false,
+  blockTabs: false,
+  blockIframes: false,
+  aggressiveMode: false
 };
 
 let observerStarted = false;
@@ -12,30 +12,32 @@ let lastUserActionAt = 0;
 
 const CLOSE_BUTTON_SELECTORS = [
   'button[aria-label*="close" i]',
+  'button[aria-label*="dismiss" i]',
+  'button[aria-label*="skip" i]',
   'button[aria-label*="zavřít" i]',
   '[role="button"][aria-label*="close" i]',
-  '[role="button"][aria-label*="zavřít" i]',
+  '[role="button"][aria-label*="dismiss" i]',
+  '[role="button"][aria-label*="skip" i]',
   '[title*="close" i]',
+  '[title*="dismiss" i]',
   '[title*="zavřít" i]',
-  '[class*="close" i]',
-  '[id*="close" i]',
   '.close',
   '.close-btn',
   '.close-button',
   '.btn-close',
   '.modal-close',
   '.popup-close',
-  '.mfp-close',
-  '.fancybox-close',
-  '.fancybox-close-small',
-  '.fc-close',
-  '.newsletter-close',
   '.overlay-close',
   '.lightbox-close',
-  '.interstitial-close'
+  '.interstitial-close',
+  '.mfp-close',
+  '.fancybox-close',
+  '.fancybox-close-small'
 ];
 
 const OVERLAY_SELECTORS = [
+  '[aria-modal="true"]',
+  '[role="dialog"]',
   '[class*="popup" i]',
   '[id*="popup" i]',
   '[class*="modal" i]',
@@ -46,33 +48,14 @@ const OVERLAY_SELECTORS = [
   '[id*="lightbox" i]',
   '[class*="backdrop" i]',
   '[id*="backdrop" i]',
-  '[class*="newsletter" i]',
-  '[id*="newsletter" i]',
   '[class*="interstitial" i]',
   '[id*="interstitial" i]',
+  '[class*="newsletter" i]',
+  '[id*="newsletter" i]',
   '[class*="cookie" i]',
   '[id*="cookie" i]',
   '[class*="consent" i]',
-  '[id*="consent" i]',
-  '[aria-modal="true"]',
-  '[role="dialog"]'
-];
-
-const AD_KEYWORDS = [
-  'ad',
-  'ads',
-  'advert',
-  'advertisement',
-  'banner',
-  'promo',
-  'sponsor',
-  'popup',
-  'overlay',
-  'modal',
-  'interstitial',
-  'prebid',
-  'vast',
-  'doubleclick'
+  '[id*="consent" i]'
 ];
 
 let pageStats = {
@@ -95,11 +78,11 @@ function getTotalStatsKey() {
 
 function getDefaultConfig() {
   return {
-    blockPopups: true,
-    blockOverlays: true,
-    blockTabs: true,
-    blockIframes: true,
-    aggressiveMode: true
+    blockPopups: false,
+    blockOverlays: false,
+    blockTabs: false,
+    blockIframes: false,
+    aggressiveMode: false
   };
 }
 
@@ -203,27 +186,40 @@ function isVisible(el) {
   );
 }
 
-function isFixedLike(el) {
-  const style = window.getComputedStyle(el);
-  return style.position === "fixed" || style.position === "sticky";
-}
-
-function textLooksAdLike(text) {
-  if (!text) return false;
-  const lower = text.toLowerCase();
-  return AD_KEYWORDS.some(word => lower.includes(word));
-}
-
-function elementLooksSuspicious(el) {
+function isSafeToRemove(el) {
   if (!el || !(el instanceof Element)) return false;
 
-  const id = el.id || "";
-  const className = typeof el.className === "string" ? el.className : "";
-  const ariaLabel = el.getAttribute("aria-label") || "";
-  const title = el.getAttribute("title") || "";
-  const testText = `${id} ${className} ${ariaLabel} ${title}`.toLowerCase();
+  const tag = el.tagName.toLowerCase();
 
-  return AD_KEYWORDS.some(word => testText.includes(word));
+  if (["video", "img", "svg", "canvas", "iframe"].includes(tag)) return false;
+  if (el.closest("video")) return false;
+  if (el.matches("video, iframe")) return false;
+  if (el.querySelector("video")) return false;
+
+  return true;
+}
+
+function isLikelyOverlay(el) {
+  if (!el || !(el instanceof Element)) return false;
+
+  const rect = el.getBoundingClientRect();
+  const style = window.getComputedStyle(el);
+
+  const fixedLike = style.position === "fixed" || style.position === "sticky";
+  const highZ = (() => {
+    const z = parseInt(style.zIndex, 10);
+    return Number.isFinite(z) && z >= 100;
+  })();
+
+  const largeEnough =
+    rect.width >= window.innerWidth * 0.35 ||
+    rect.height >= window.innerHeight * 0.2;
+
+  const almostFullscreen =
+    rect.width >= window.innerWidth * 0.8 &&
+    rect.height >= window.innerHeight * 0.35;
+
+  return (fixedLike && largeEnough && highZ) || almostFullscreen;
 }
 
 function safeClick(el) {
@@ -291,66 +287,11 @@ function removeOverlayLikeElements(root = document) {
 
   for (const el of candidates) {
     if (!isVisible(el)) continue;
+    if (!isSafeToRemove(el)) continue;
+    if (!isLikelyOverlay(el)) continue;
 
-    const rect = el.getBoundingClientRect();
-    const fixedLike = isFixedLike(el);
-    const largeEnough =
-      rect.width > window.innerWidth * 0.25 ||
-      rect.height > window.innerHeight * 0.2;
-
-    const veryLarge =
-      rect.width > window.innerWidth * 0.55 ||
-      rect.height > window.innerHeight * 0.35;
-
-    const suspicious = elementLooksSuspicious(el);
-
-    if ((fixedLike && largeEnough) || veryLarge || suspicious) {
-      el.remove();
-      removedCount++;
-    }
-  }
-
-  if (removedCount > 0) {
-    addPopupKill(removedCount);
-  }
-
-  return removedCount > 0;
-}
-
-function removeGenericFullscreenLayers(root = document) {
-  if (!currentConfig.blockOverlays || !currentConfig.aggressiveMode) return false;
-
-  const all = root.querySelectorAll("div, section, aside");
-
-  let removedCount = 0;
-
-  for (const el of all) {
-    if (!isVisible(el)) continue;
-
-    const rect = el.getBoundingClientRect();
-    const style = window.getComputedStyle(el);
-
-    const coversBigScreenPart =
-      rect.width > window.innerWidth * 0.7 &&
-      rect.height > window.innerHeight * 0.25;
-
-    const coversAlmostWholeScreen =
-      rect.width > window.innerWidth * 0.9 &&
-      rect.height > window.innerHeight * 0.45;
-
-    const z = parseInt(style.zIndex, 10);
-    const highZ =
-      z >= 999 ||
-      style.zIndex === "2147483647" ||
-      style.zIndex === "999999";
-
-    const fixedLike = style.position === "fixed" || style.position === "sticky";
-    const suspicious = elementLooksSuspicious(el) || textLooksAdLike(el.innerText || "");
-
-    if ((fixedLike && coversBigScreenPart && highZ) || coversAlmostWholeScreen || suspicious) {
-      el.remove();
-      removedCount++;
-    }
+    el.remove();
+    removedCount++;
   }
 
   if (removedCount > 0) {
@@ -379,15 +320,22 @@ function removeAdIframes(root = document) {
       src.includes("googlesyndication") ||
       src.includes("adnxs") ||
       src.includes("taboola") ||
-      src.includes("outbrain") ||
-      title.includes("ad");
+      src.includes("outbrain");
 
-    const annoyingSize =
-      rect.width > 250 ||
-      rect.height > 120 ||
-      (rect.width > window.innerWidth * 0.3 && rect.height > 80);
+    const suspiciousTitle =
+      title.includes("ad") ||
+      title.includes("advert");
 
-    if (suspiciousSource || annoyingSize) {
+    const smallOrBannerLike =
+      (rect.width >= 200 && rect.height >= 60 && rect.height <= 400 && rect.width <= 1200);
+
+    if (suspiciousSource || suspiciousTitle) {
+      iframe.remove();
+      removedCount++;
+      continue;
+    }
+
+    if (currentConfig.aggressiveMode && smallOrBannerLike && rect.height < window.innerHeight * 0.5) {
       iframe.remove();
       removedCount++;
     }
@@ -400,85 +348,36 @@ function removeAdIframes(root = document) {
   return removedCount > 0;
 }
 
-function killKnownVideoAdLayers(root = document) {
-  if (!currentConfig.blockIframes || !currentConfig.aggressiveMode) return false;
+function hideKnownBackdropOnly() {
+  if (!currentConfig.aggressiveMode || !currentConfig.blockOverlays) return false;
 
-  const videoAdSelectors = [
-    '[class*="ad" i]',
-    '[id*="ad" i]',
-    '[class*="vast" i]',
-    '[id*="vast" i]',
-    '[class*="preroll" i]',
-    '[id*="preroll" i]',
-    '[class*="midroll" i]',
-    '[id*="midroll" i]',
-    '[class*="player-ad" i]',
-    '[id*="player-ad" i]',
-    '[class*="video-ad" i]',
-    '[id*="video-ad" i]',
-    '[class*="ima" i]',
-    '[id*="ima" i]'
+  const selectors = [
+    '.modal-backdrop',
+    '.popup-backdrop',
+    '.overlay-backdrop',
+    '.backdrop',
+    '[class*="backdrop" i]',
+    '[id*="backdrop" i]'
   ];
 
-  const candidates = root.querySelectorAll(videoAdSelectors.join(","));
-  let removedCount = 0;
-
-  for (const el of candidates) {
-    if (!isVisible(el)) continue;
-
-    const rect = el.getBoundingClientRect();
-    const largeEnough = rect.width > 100 || rect.height > 40;
-
-    if (largeEnough || elementLooksSuspicious(el)) {
-      el.remove();
-      removedCount++;
-    }
-  }
-
-  if (removedCount > 0) {
-    addAdsRemoved(removedCount);
-  }
-
-  return removedCount > 0;
-}
-
-function hideByStyleFallback() {
-  if (!currentConfig.aggressiveMode) return false;
-
-  const selectors = [];
-
-  if (currentConfig.blockOverlays) {
-    selectors.push(...OVERLAY_SELECTORS, ...CLOSE_BUTTON_SELECTORS);
-  }
-
-  if (currentConfig.blockIframes) {
-    selectors.push(
-      'iframe[src*="doubleclick"]',
-      'iframe[src*="googlesyndication"]',
-      'iframe[src*="adservice"]'
-    );
-  }
-
-  let changedCount = 0;
+  let changed = false;
 
   for (const selector of selectors) {
     const nodes = document.querySelectorAll(selector);
 
     for (const node of nodes) {
       if (!(node instanceof Element)) continue;
+      if (!isVisible(node)) continue;
+      if (!isLikelyOverlay(node)) continue;
+
       node.style.setProperty("display", "none", "important");
       node.style.setProperty("visibility", "hidden", "important");
-      node.style.setProperty("opacity", "0", "important");
       node.style.setProperty("pointer-events", "none", "important");
-      changedCount++;
+      changed = true;
     }
   }
 
-  if (changedCount > 0) {
-    addAdsRemoved(changedCount);
-  }
-
-  return changedCount > 0;
+  return changed;
 }
 
 function scanAndKill() {
@@ -486,12 +385,10 @@ function scanAndKill() {
 
   const didClick = tryClickCloseButtons();
   const removedOverlay = removeOverlayLikeElements();
-  const removedFullscreen = removeGenericFullscreenLayers();
   const removedIframes = removeAdIframes();
-  const removedVideoAds = killKnownVideoAdLayers();
-  const hiddenFallback = hideByStyleFallback();
+  const hiddenBackdrop = hideKnownBackdropOnly();
 
-  if (didClick || removedOverlay || removedFullscreen || removedIframes || removedVideoAds || hiddenFallback) {
+  if (didClick || removedOverlay || removedIframes || hiddenBackdrop) {
     unlockScroll();
     tryPressEscape();
   }
@@ -525,14 +422,14 @@ function startAggressiveWindow() {
   aggressiveInterval = setInterval(() => {
     const age = Date.now() - lastUserActionAt;
 
-    if (!currentConfig.aggressiveMode || !isAnythingEnabled() || age > 5000) {
+    if (!currentConfig.aggressiveMode || !isAnythingEnabled() || age > 2500) {
       clearInterval(aggressiveInterval);
       aggressiveInterval = null;
       return;
     }
 
     scanAndKill();
-  }, 250);
+  }, 300);
 }
 
 async function loadInitialState() {
@@ -549,15 +446,19 @@ async function loadInitialState() {
 
 document.addEventListener(
   "click",
-  () => {
+  (event) => {
     if (!isAnythingEnabled()) return;
+
+    const target = event.target;
+    if (target instanceof Element && (target.closest("video") || target.matches("video"))) {
+      return;
+    }
 
     lastUserActionAt = Date.now();
 
-    setTimeout(scanAndKill, 30);
-    setTimeout(scanAndKill, 120);
-    setTimeout(scanAndKill, 350);
-    setTimeout(scanAndKill, 800);
+    setTimeout(scanAndKill, 80);
+    setTimeout(scanAndKill, 250);
+    setTimeout(scanAndKill, 600);
 
     startAggressiveWindow();
   },
@@ -566,8 +467,14 @@ document.addEventListener(
 
 document.addEventListener(
   "pointerdown",
-  () => {
+  (event) => {
     if (!isAnythingEnabled()) return;
+
+    const target = event.target;
+    if (target instanceof Element && (target.closest("video") || target.matches("video"))) {
+      return;
+    }
+
     lastUserActionAt = Date.now();
     startAggressiveWindow();
   },
