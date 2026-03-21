@@ -28,11 +28,11 @@ function getTotalStatsKey() {
 
 function getDefaultConfig() {
   return {
-    blockPopups: true,
-    blockOverlays: true,
-    blockTabs: true,
-    blockIframes: true,
-    aggressiveMode: true
+    blockPopups: false,
+    blockOverlays: false,
+    blockTabs: false,
+    blockIframes: false,
+    aggressiveMode: false
   };
 }
 
@@ -86,7 +86,7 @@ async function loadState() {
   const tab = await getCurrentTab();
 
   if (!tab || !tab.url || !canRunOnUrl(tab.url)) {
-    siteName.textContent = "Na této stránce rozšíření nefunguje.";
+    siteName.textContent = "This page is not supported";
     blockPopups.disabled = true;
     blockOverlays.disabled = true;
     blockTabs.disabled = true;
