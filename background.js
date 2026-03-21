@@ -14,11 +14,11 @@ function getTotalStatsKey() {
 
 function getDefaultConfig() {
   return {
-    blockPopups: true,
-    blockOverlays: true,
-    blockTabs: true,
-    blockIframes: true,
-    aggressiveMode: true
+    blockPopups: false,
+    blockOverlays: false,
+    blockTabs: false,
+    blockIframes: false,
+    aggressiveMode: false
   };
 }
 
