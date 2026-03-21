@@ -1,11 +1,75 @@
-const recentlyCreatedTabs = new Map();
+let currentConfig = {
+  blockPopups: false,
+  blockOverlays: false,
+  blockTabs: false,
+  blockIframes: false,
+  aggressiveMode: false
+};
 
-function getConfigKey(hostname) {
-  return `config:${hostname}`;
+let observerStarted = false;
+let aggressiveInterval = null;
+let lastUserActionAt = 0;
+
+const CLOSE_BUTTON_SELECTORS = [
+  'button[aria-label*="close" i]',
+  'button[aria-label*="dismiss" i]',
+  'button[aria-label*="skip" i]',
+  'button[aria-label*="zavřít" i]',
+  '[role="button"][aria-label*="close" i]',
+  '[role="button"][aria-label*="dismiss" i]',
+  '[role="button"][aria-label*="skip" i]',
+  '[title*="close" i]',
+  '[title*="dismiss" i]',
+  '[title*="zavřít" i]',
+  '.close',
+  '.close-btn',
+  '.close-button',
+  '.btn-close',
+  '.modal-close',
+  '.popup-close',
+  '.overlay-close',
+  '.lightbox-close',
+  '.interstitial-close',
+  '.mfp-close',
+  '.fancybox-close',
+  '.fancybox-close-small'
+];
+
+const OVERLAY_SELECTORS = [
+  '[aria-modal="true"]',
+  '[role="dialog"]',
+  '[class*="popup" i]',
+  '[id*="popup" i]',
+  '[class*="modal" i]',
+  '[id*="modal" i]',
+  '[class*="overlay" i]',
+  '[id*="overlay" i]',
+  '[class*="lightbox" i]',
+  '[id*="lightbox" i]',
+  '[class*="backdrop" i]',
+  '[id*="backdrop" i]',
+  '[class*="interstitial" i]',
+  '[id*="interstitial" i]',
+  '[class*="newsletter" i]',
+  '[id*="newsletter" i]',
+  '[class*="cookie" i]',
+  '[id*="cookie" i]',
+  '[class*="consent" i]',
+  '[id*="consent" i]'
+];
+
+let pageStats = {
+  popupsKilled: 0,
+  adsRemoved: 0,
+  tabsBlocked: 0
+};
+
+function getConfigKey() {
+  return `config:${location.hostname}`;
 }
 
-function getStatsKey(hostname) {
-  return `stats:${hostname}`;
+function getStatsKey() {
+  return `stats:${location.hostname}`;
 }
 
 function getTotalStatsKey() {
@@ -22,219 +86,425 @@ function getDefaultConfig() {
   };
 }
 
-function getHostnameFromUrl(rawUrl) {
+async function loadConfig() {
   try {
-    return new URL(rawUrl).hostname;
-  } catch {
-    return null;
+    const key = getConfigKey();
+    const data = await chrome.storage.local.get(key);
+    currentConfig = { ...getDefaultConfig(), ...(data[key] || {}) };
+  } catch (error) {
+    console.log("Kuro Ads Killer loadConfig error:", error);
   }
 }
 
-async function incrementStats(hostname, changes = {}) {
-  if (!hostname) return;
-
-  const siteKey = getStatsKey(hostname);
-  const totalKey = getTotalStatsKey();
-
-  const data = await chrome.storage.local.get([siteKey, totalKey]);
-
-  const siteStats = {
-    popupsKilled: data[siteKey]?.popupsKilled || 0,
-    adsRemoved: data[siteKey]?.adsRemoved || 0,
-    tabsBlocked: data[siteKey]?.tabsBlocked || 0
-  };
-
-  const totalStats = {
-    popupsKilled: data[totalKey]?.popupsKilled || 0,
-    adsRemoved: data[totalKey]?.adsRemoved || 0,
-    tabsBlocked: data[totalKey]?.tabsBlocked || 0
-  };
-
-  siteStats.popupsKilled += changes.popupsKilled || 0;
-  siteStats.adsRemoved += changes.adsRemoved || 0;
-  siteStats.tabsBlocked += changes.tabsBlocked || 0;
-
-  totalStats.popupsKilled += changes.popupsKilled || 0;
-  totalStats.adsRemoved += changes.adsRemoved || 0;
-  totalStats.tabsBlocked += changes.tabsBlocked || 0;
-
-  await chrome.storage.local.set({
-    [siteKey]: siteStats,
-    [totalKey]: totalStats
-  });
-}
-
-async function updateBadgeForTab(tabId, rawUrl) {
-  const hostname = getHostnameFromUrl(rawUrl);
-
-  if (!hostname) {
-    await chrome.action.setBadgeText({ tabId, text: "" });
-    return;
-  }
-
-  const key = getConfigKey(hostname);
-  const data = await chrome.storage.local.get(key);
-  const config = { ...getDefaultConfig(), ...(data[key] || {}) };
-
-  const enabled = Object.values(config).some(Boolean);
-
-  await chrome.action.setBadgeText({
-    tabId,
-    text: enabled ? "ON" : "OFF"
-  });
-
-  await chrome.action.setBadgeBackgroundColor({
-    tabId,
-    color: enabled ? "#16a34a" : "#dc2626"
-  });
-}
-
-function looksLikePopupTab(tab) {
-  const url = (tab.pendingUrl || tab.url || "").toLowerCase();
-  const title = (tab.title || "").toLowerCase();
-
-  if (!url) return true;
-  if (url === "about:blank") return true;
-  if (url.startsWith("data:")) return true;
-  if (url.startsWith("blob:")) return true;
-  if (tab.active === false) return true;
-
-  const suspiciousWords = [
-    "popup",
-    "popunder",
-    "redirect",
-    "ads",
-    "adserver",
-    "doubleclick",
-    "tracker",
-    "click",
-    "campaign",
-    "promo",
-    "preland",
-    "landing"
-  ];
-
-  const haystack = `${url} ${title}`;
-  return suspiciousWords.some(word => haystack.includes(word));
-}
-
-async function shouldCloseTab(newTab) {
-  if (!newTab.openerTabId) return { close: false, openerHostname: null };
-
+async function loadStats() {
   try {
-    const openerTab = await chrome.tabs.get(newTab.openerTabId);
-    const openerUrl = openerTab.pendingUrl || openerTab.url || "";
-    const openerHostname = getHostnameFromUrl(openerUrl);
+    const key = getStatsKey();
+    const data = await chrome.storage.local.get(key);
 
-    if (!openerHostname) {
-      return { close: false, openerHostname: null };
-    }
-
-    const storageKey = getConfigKey(openerHostname);
-    const data = await chrome.storage.local.get(storageKey);
-    const config = { ...getDefaultConfig(), ...(data[storageKey] || {}) };
-
-    if (!config.blockTabs) {
-      return { close: false, openerHostname };
-    }
-
-    return {
-      close: looksLikePopupTab(newTab),
-      openerHostname
+    pageStats = {
+      popupsKilled: data[key]?.popupsKilled || 0,
+      adsRemoved: data[key]?.adsRemoved || 0,
+      tabsBlocked: data[key]?.tabsBlocked || 0
     };
   } catch (error) {
-    console.log("Kuro Ads Killer opener check error:", error);
-    return { close: false, openerHostname: null };
+    console.log("Kuro Ads Killer loadStats error:", error);
   }
 }
 
-chrome.tabs.onCreated.addListener(async (tab) => {
-  if (!tab.id) return;
+let saveStatsTimer = null;
 
-  recentlyCreatedTabs.set(tab.id, Date.now());
-
-  const result = await shouldCloseTab(tab);
-
-  if (!result.close) return;
-
+async function syncTotalStats(changes = {}) {
   try {
-    await chrome.tabs.remove(tab.id);
+    const totalKey = getTotalStatsKey();
+    const data = await chrome.storage.local.get(totalKey);
 
-    if (result.openerHostname) {
-      await incrementStats(result.openerHostname, { tabsBlocked: 1 });
-    }
+    const totalStats = {
+      popupsKilled: data[totalKey]?.popupsKilled || 0,
+      adsRemoved: data[totalKey]?.adsRemoved || 0,
+      tabsBlocked: data[totalKey]?.tabsBlocked || 0
+    };
 
-    recentlyCreatedTabs.delete(tab.id);
+    totalStats.popupsKilled += changes.popupsKilled || 0;
+    totalStats.adsRemoved += changes.adsRemoved || 0;
+    totalStats.tabsBlocked += changes.tabsBlocked || 0;
+
+    await chrome.storage.local.set({
+      [totalKey]: totalStats
+    });
   } catch (error) {
-    console.log("Kuro Ads Killer close onCreated error:", error);
+    console.log("Kuro Ads Killer syncTotalStats error:", error);
   }
-});
+}
 
-chrome.tabs.onUpdated.addListener(async (tabId, changeInfo, tab) => {
-  if (tab.url || tab.pendingUrl) {
+function scheduleStatsSave() {
+  if (saveStatsTimer) clearTimeout(saveStatsTimer);
+
+  saveStatsTimer = setTimeout(async () => {
     try {
-      await updateBadgeForTab(tabId, tab.pendingUrl || tab.url);
+      await chrome.storage.local.set({
+        [getStatsKey()]: pageStats
+      });
     } catch (error) {
-      console.log("Kuro Ads Killer badge update error:", error);
+      console.log("Kuro Ads Killer saveStats error:", error);
     }
-  }
+  }, 150);
+}
 
-  if (!recentlyCreatedTabs.has(tabId)) return;
+function addPopupKill(count = 1) {
+  pageStats.popupsKilled += count;
+  scheduleStatsSave();
+  syncTotalStats({ popupsKilled: count });
+}
 
-  const createdAt = recentlyCreatedTabs.get(tabId);
+function addAdsRemoved(count = 1) {
+  pageStats.adsRemoved += count;
+  scheduleStatsSave();
+  syncTotalStats({ adsRemoved: count });
+}
 
-  if (Date.now() - createdAt > 8000) {
-    recentlyCreatedTabs.delete(tabId);
-    return;
-  }
+function isAnythingEnabled() {
+  return (
+    currentConfig.blockPopups ||
+    currentConfig.blockOverlays ||
+    currentConfig.blockIframes ||
+    currentConfig.aggressiveMode
+  );
+}
 
-  if (!changeInfo.url && changeInfo.status !== "loading" && changeInfo.status !== "complete") {
-    return;
-  }
+function isVisible(el) {
+  if (!el || !(el instanceof Element)) return false;
 
-  const result = await shouldCloseTab(tab);
+  const style = window.getComputedStyle(el);
+  const rect = el.getBoundingClientRect();
 
-  if (!result.close) return;
+  return (
+    style.display !== "none" &&
+    style.visibility !== "hidden" &&
+    style.opacity !== "0" &&
+    rect.width > 0 &&
+    rect.height > 0
+  );
+}
 
+function isSafeToRemove(el) {
+  if (!el || !(el instanceof Element)) return false;
+
+  const tag = el.tagName.toLowerCase();
+
+  if (["video", "img", "svg", "canvas", "iframe"].includes(tag)) return false;
+  if (el.closest("video")) return false;
+  if (el.matches("video, iframe")) return false;
+  if (el.querySelector("video")) return false;
+
+  return true;
+}
+
+function isLikelyOverlay(el) {
+  if (!el || !(el instanceof Element)) return false;
+
+  const rect = el.getBoundingClientRect();
+  const style = window.getComputedStyle(el);
+
+  const fixedLike = style.position === "fixed" || style.position === "sticky";
+  const highZ = (() => {
+    const z = parseInt(style.zIndex, 10);
+    return Number.isFinite(z) && z >= 100;
+  })();
+
+  const largeEnough =
+    rect.width >= window.innerWidth * 0.35 ||
+    rect.height >= window.innerHeight * 0.2;
+
+  const almostFullscreen =
+    rect.width >= window.innerWidth * 0.8 &&
+    rect.height >= window.innerHeight * 0.35;
+
+  return (fixedLike && largeEnough && highZ) || almostFullscreen;
+}
+
+function safeClick(el) {
   try {
-    await chrome.tabs.remove(tabId);
-
-    if (result.openerHostname) {
-      await incrementStats(result.openerHostname, { tabsBlocked: 1 });
-    }
-
-    recentlyCreatedTabs.delete(tabId);
-  } catch (error) {
-    console.log("Kuro Ads Killer close onUpdated error:", error);
+    el.click();
+    return true;
+  } catch {
+    return false;
   }
-});
+}
 
-chrome.tabs.onActivated.addListener(async ({ tabId }) => {
+function tryPressEscape() {
   try {
-    const tab = await chrome.tabs.get(tabId);
-    await updateBadgeForTab(tabId, tab.pendingUrl || tab.url || "");
+    const event = new KeyboardEvent("keydown", {
+      key: "Escape",
+      code: "Escape",
+      keyCode: 27,
+      which: 27,
+      bubbles: true
+    });
+
+    document.dispatchEvent(event);
   } catch (error) {
-    console.log("Kuro Ads Killer onActivated error:", error);
+    console.log("Kuro Ads Killer Escape dispatch error:", error);
   }
-});
+}
 
-chrome.storage.onChanged.addListener(async (changes, areaName) => {
-  if (areaName !== "local") return;
+function unlockScroll() {
+  document.documentElement.style.overflow = "";
+  document.body.style.overflow = "";
+  document.documentElement.style.position = "";
+  document.body.style.position = "";
+  document.documentElement.style.touchAction = "";
+  document.body.style.touchAction = "";
+}
 
-  const tabs = await chrome.tabs.query({});
+function tryClickCloseButtons(root = document) {
+  if (!currentConfig.blockPopups) return false;
 
-  for (const tab of tabs) {
-    if (!tab.id) continue;
-    if (!tab.url && !tab.pendingUrl) continue;
+  const selector = CLOSE_BUTTON_SELECTORS.join(",");
+  const candidates = root.querySelectorAll(selector);
 
-    try {
-      await updateBadgeForTab(tab.id, tab.pendingUrl || tab.url);
-    } catch (error) {
-      console.log("Kuro Ads Killer storage badge refresh error:", error);
+  let clickedCount = 0;
+
+  for (const el of candidates) {
+    if (!isVisible(el)) continue;
+    if (!safeClick(el)) continue;
+    clickedCount++;
+  }
+
+  if (clickedCount > 0) {
+    addPopupKill(clickedCount);
+  }
+
+  return clickedCount > 0;
+}
+
+function removeOverlayLikeElements(root = document) {
+  if (!currentConfig.blockOverlays) return false;
+
+  const selector = OVERLAY_SELECTORS.join(",");
+  const candidates = root.querySelectorAll(selector);
+
+  let removedCount = 0;
+
+  for (const el of candidates) {
+    if (!isVisible(el)) continue;
+    if (!isSafeToRemove(el)) continue;
+    if (!isLikelyOverlay(el)) continue;
+
+    el.remove();
+    removedCount++;
+  }
+
+  if (removedCount > 0) {
+    addPopupKill(removedCount);
+  }
+
+  return removedCount > 0;
+}
+
+function removeAdIframes(root = document) {
+  if (!currentConfig.blockIframes) return false;
+
+  const iframes = root.querySelectorAll("iframe");
+  let removedCount = 0;
+
+  for (const iframe of iframes) {
+    if (!isVisible(iframe)) continue;
+
+    const rect = iframe.getBoundingClientRect();
+    const src = (iframe.src || "").toLowerCase();
+    const title = (iframe.title || "").toLowerCase();
+
+    const suspiciousSource =
+      src.includes("doubleclick") ||
+      src.includes("adservice") ||
+      src.includes("googlesyndication") ||
+      src.includes("adnxs") ||
+      src.includes("taboola") ||
+      src.includes("outbrain");
+
+    const suspiciousTitle =
+      title.includes("ad") ||
+      title.includes("advert");
+
+    const smallOrBannerLike =
+      (rect.width >= 200 && rect.height >= 60 && rect.height <= 400 && rect.width <= 1200);
+
+    if (suspiciousSource || suspiciousTitle) {
+      iframe.remove();
+      removedCount++;
+      continue;
+    }
+
+    if (currentConfig.aggressiveMode && smallOrBannerLike && rect.height < window.innerHeight * 0.5) {
+      iframe.remove();
+      removedCount++;
+    }
+  }
+
+  if (removedCount > 0) {
+    addAdsRemoved(removedCount);
+  }
+
+  return removedCount > 0;
+}
+
+function hideKnownBackdropOnly() {
+  if (!currentConfig.aggressiveMode || !currentConfig.blockOverlays) return false;
+
+  const selectors = [
+    '.modal-backdrop',
+    '.popup-backdrop',
+    '.overlay-backdrop',
+    '.backdrop',
+    '[class*="backdrop" i]',
+    '[id*="backdrop" i]'
+  ];
+
+  let changed = false;
+
+  for (const selector of selectors) {
+    const nodes = document.querySelectorAll(selector);
+
+    for (const node of nodes) {
+      if (!(node instanceof Element)) continue;
+      if (!isVisible(node)) continue;
+      if (!isLikelyOverlay(node)) continue;
+
+      node.style.setProperty("display", "none", "important");
+      node.style.setProperty("visibility", "hidden", "important");
+      node.style.setProperty("pointer-events", "none", "important");
+      changed = true;
+    }
+  }
+
+  return changed;
+}
+
+function scanAndKill() {
+  if (!isAnythingEnabled()) return;
+
+  const didClick = tryClickCloseButtons();
+  const removedOverlay = removeOverlayLikeElements();
+  const removedIframes = removeAdIframes();
+  const hiddenBackdrop = hideKnownBackdropOnly();
+
+  if (didClick || removedOverlay || removedIframes || hiddenBackdrop) {
+    unlockScroll();
+    tryPressEscape();
+  }
+}
+
+function startObserver() {
+  if (observerStarted) return;
+  observerStarted = true;
+
+  const observer = new MutationObserver(() => {
+    if (!isAnythingEnabled()) return;
+    scanAndKill();
+  });
+
+  observer.observe(document.documentElement || document.body, {
+    childList: true,
+    subtree: true,
+    attributes: true
+  });
+}
+
+function startAggressiveWindow() {
+  if (!currentConfig.aggressiveMode || !isAnythingEnabled()) return;
+
+  lastUserActionAt = Date.now();
+
+  if (aggressiveInterval) {
+    clearInterval(aggressiveInterval);
+  }
+
+  aggressiveInterval = setInterval(() => {
+    const age = Date.now() - lastUserActionAt;
+
+    if (!currentConfig.aggressiveMode || !isAnythingEnabled() || age > 2500) {
+      clearInterval(aggressiveInterval);
+      aggressiveInterval = null;
+      return;
+    }
+
+    scanAndKill();
+  }, 300);
+}
+
+async function loadInitialState() {
+  await loadConfig();
+  await loadStats();
+
+  startObserver();
+
+  if (isAnythingEnabled()) {
+    scanAndKill();
+    startAggressiveWindow();
+  }
+}
+
+document.addEventListener(
+  "click",
+  (event) => {
+    if (!isAnythingEnabled()) return;
+
+    const target = event.target;
+    if (target instanceof Element && (target.closest("video") || target.matches("video"))) {
+      return;
+    }
+
+    lastUserActionAt = Date.now();
+
+    setTimeout(scanAndKill, 80);
+    setTimeout(scanAndKill, 250);
+    setTimeout(scanAndKill, 600);
+
+    startAggressiveWindow();
+  },
+  true
+);
+
+document.addEventListener(
+  "pointerdown",
+  (event) => {
+    if (!isAnythingEnabled()) return;
+
+    const target = event.target;
+    if (target instanceof Element && (target.closest("video") || target.matches("video"))) {
+      return;
+    }
+
+    lastUserActionAt = Date.now();
+    startAggressiveWindow();
+  },
+  true
+);
+
+document.addEventListener(
+  "keydown",
+  () => {
+    if (!isAnythingEnabled()) return;
+    lastUserActionAt = Date.now();
+    startAggressiveWindow();
+  },
+  true
+);
+
+chrome.runtime.onMessage.addListener((message) => {
+  if (!message) return;
+
+  if (message.type === "KURO_CONFIG_UPDATED") {
+    currentConfig = { ...getDefaultConfig(), ...(message.config || {}) };
+
+    if (isAnythingEnabled()) {
+      scanAndKill();
+      startAggressiveWindow();
+    } else if (aggressiveInterval) {
+      clearInterval(aggressiveInterval);
+      aggressiveInterval = null;
     }
   }
 });
 
-chrome.tabs.onRemoved.addListener((tabId) => {
-  recentlyCreatedTabs.delete(tabId);
-});
+loadInitialState();
